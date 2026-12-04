@@ -1,0 +1,75 @@
+name: Cleanup old RaTIX releases
+
+on:
+  workflow_dispatch:
+    inputs:
+      cutoff_version:
+        description: "Delete v1.0.N releases/tags at or below this number"
+        required: true
+        default: "533"
+        type: string
+      confirm_delete:
+        description: "Confirm deletion of matching releases, assets, and tags"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete old releases and tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          CUTOFF: ${{ inputs.cutoff_version }}
+          CONFIRM: ${{ inputs.confirm_delete }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          if [[ ! "$CUTOFF" =~ ^[0-9]+$ ]]; then
+            echo "::error::Cutoff must be a whole number."
+            exit 1
+          fi
+
+          if [[ "$CONFIRM" != "true" ]]; then
+            echo "Deletion not confirmed; nothing was deleted."
+            exit 0
+          fi
+
+          echo "Repository: $REPO"
+          echo "Deleting exact v1.0.N tags where N <= $CUTOFF"
+          echo "Only this repository's Releases and tags are affected."
+
+          release_count=0
+          while IFS=$'\t' read -r release_id tag_name; do
+            [[ -z "${release_id:-}" ]] && continue
+            if [[ "$tag_name" =~ ^v1\.0\.([0-9]+)$ ]]; then
+              version="${BASH_REMATCH[1]}"
+              if (( version <= CUTOFF )); then
+                echo "Deleting Release $tag_name (ID $release_id)"
+                gh api --method DELETE "repos/$REPO/releases/$release_id"
+                ((release_count+=1))
+              fi
+            fi
+          done < <(gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[] | [.id, .tag_name] | @tsv')
+
+          tag_count=0
+          while IFS= read -r ref; do
+            [[ -z "$ref" ]] && continue
+            tag_name="${ref#refs/tags/}"
+            if [[ "$tag_name" =~ ^v1\.0\.([0-9]+)$ ]]; then
+              version="${BASH_REMATCH[1]}"
+              if (( version <= CUTOFF )); then
+                echo "Deleting tag $tag_name"
+                gh api --method DELETE "repos/$REPO/git/refs/tags/$tag_name"
+                ((tag_count+=1))
+              fi
+            fi
+          done < <(gh api --paginate "repos/$REPO/git/matching-refs/tags/v1.0." --jq '.[].ref')
+
+          echo "Finished. Releases deleted: $release_count; tags deleted: $tag_count."
