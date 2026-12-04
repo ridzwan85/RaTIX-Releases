@@ -1,0 +1,48 @@
+name: Remove remaining RaTIX draft release v1.0.142
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/remove-v1-0-142.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  remove_remaining_draft:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete v1.0.142 draft release and attached APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          ids_file="$(mktemp)"
+          trap 'rm -f "$ids_file"' EXIT
+
+          # Snapshot all matching releases first; include draft releases.
+          gh api --paginate "repos/$REPO/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == "v1.0.142") | .id' > "$ids_file"
+
+          if [[ ! -s "$ids_file" ]]; then
+            echo "Release v1.0.142 is already absent."
+          else
+            while IFS= read -r release_id; do
+              [[ -z "$release_id" ]] && continue
+              echo "Deleting v1.0.142 release $release_id and all attached assets."
+              gh api --method DELETE "repos/$REPO/releases/$release_id"
+            done < "$ids_file"
+          fi
+
+          # Remove the matching tag if it still exists.
+          if gh api "repos/$REPO/git/ref/tags/v1.0.142" >/dev/null 2>&1; then
+            echo "Deleting tag v1.0.142."
+            gh api --method DELETE "repos/$REPO/git/refs/tags/v1.0.142"
+          else
+            echo "Tag v1.0.142 is already absent."
+          fi
+
+          echo "One-off cleanup finished."
